@@ -28,7 +28,7 @@ DOCS = ROOT / "docs"
 PORT = int(os.environ.get("WTO_CDP_PORT", "9227"))
 
 DEMO_STATE = {
-    "version": "1.1.0",
+    "version": "1.2.0",
     "app_name": "WeTransfer Ophalen",
     "config_dir": "C:\\Users\\Tom\\AppData\\Roaming\\WeTransfer Ophalen",
     "settings": {
@@ -62,6 +62,13 @@ DEMO_STATE = {
         "mailbox_sender": "wetransfer",
         "mailbox_days": 30,
         "mailbox_interval": 10,
+        "parallel_enabled": True,
+        "connections": 4,
+        "torrent_enabled": True,
+        "torrent_engine": "auto",
+        "qbit_url": "http://192.168.1.100:8080",
+        "qbit_user": "admin",
+        "qbit_password": "",
     },
     "watch_dir_effective": "C:\\Users\\Tom\\Downloads\\WeTransfer-links",
     "autostart_registered": True,
@@ -117,7 +124,16 @@ DEMO_STATE = {
             "name": "wetransfer_fotos-shoot_2026-11-15_1200.zip", "size": 1288490188,
             "received": 812345678, "speed": 12400000, "percent": 63.1, "path": "",
             "error": "", "hint": "", "skipped": False, "seconds": 0,
-            "source": "wachtmap", "direct": False,
+            "source": "wachtmap", "direct": False, "connections": 4,
+        },
+        {
+            "id": "a5", "url": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Uitzending%202026-11-15",
+            "state": "gepauzeerd", "name": "Uitzending 2026-11-15", "size": 4294967296,
+            "received": 1073741824, "speed": 0, "percent": 25.0, "path": "",
+            "error": "", "hint": "", "skipped": False, "seconds": 0,
+            "source": "magnet", "direct": False, "torrent": True, "engine": "qBittorrent",
+            "torrent_id": "0123456789abcdef0123456789abcdef01234567", "connections": 0,
+            "added_at": 1763250300.0,
         },
         {
             "id": "a2", "url": "https://wetransfer.com/downloads/…/e69897", "state": "klaar",
@@ -162,6 +178,8 @@ DEMO_STATE = {
         "2026-11-15 21:58:04 Klaar: WeTransferOphalen-Windows.zip (14430007 bytes, 3.2 s)",
         "2026-11-15 21:57:02 Ophalen gestart: https://we.tl/t-kLu8aUbhSy",
         "2026-11-15 21:58:40 Mislukt (verlopen): Deze transfer is verlopen. Vraag de afzender om de bestanden opnieuw te sturen.",
+        "2026-11-15 22:01:02 Torrent overgedragen aan qBittorrent: Uitzending 2026-11-15",
+        "2026-11-15 22:03:18 Gepauzeerd: Uitzending 2026-11-15",
     ],
 }
 
@@ -176,6 +194,10 @@ window.pywebview = { api: {
   stop_queue: async () => ({ok:true}),
   clear_finished: async () => ({ok:true, removed:1}),
   retry_item: async () => ({ok:true}),
+  pause_item: async () => ({ok:true}),
+  resume_item: async () => ({ok:true}),
+  add_torrents: async () => ({ok:true, added:1, message:'1 torrent(s) toegevoegd.'}),
+  torrent_status: async () => ({ok:true, available:true, engine:'qBittorrent'}),
   remove_item: async () => ({ok:true}),
   choose_folder: async () => ({ok:true, path:'C:\\\\Users\\\\Tom\\\\Downloads\\\\WeTransfer'}),
   open_folder: async () => ({ok:true}),
@@ -272,7 +294,7 @@ def main(argv: list[str] | None = None) -> int:
         DOCS.mkdir(exist_ok=True)
         for _ in range(40):
             browser.wacht(0.25)
-            if browser.js("document.querySelectorAll('.item').length") == 4:
+            if browser.js("document.querySelectorAll('.item').length") == 5:
                 break
         browser.wacht(0.6)
         print("items:", browser.js("document.querySelectorAll('.item').length"))
@@ -281,7 +303,15 @@ def main(argv: list[str] | None = None) -> int:
         ))
         print("status:", browser.js("document.getElementById('status-pill').textContent"))
         browser.schermafbeelding(str(DOCS / "screenshot-ophalen.png"))
-        browser.js("document.querySelector('.column.left').scrollTop = 620")
+        browser.js(
+            "(() => {"
+            "  const kaart = Array.from(document.querySelectorAll('.card'))"
+            "    .find((c) => (c.querySelector('h2') || {}).textContent?.startsWith('Sneller ophalen'));"
+            "  const kolom = document.querySelector('.column.left');"
+            "  kolom.scrollTop = kaart ? kaart.offsetTop - 12 : 620;"
+            "  return kolom.scrollTop;"
+            "})()"
+        )
         browser.wacht(0.6)
         browser.schermafbeelding(str(DOCS / "screenshot-instellingen.png"))
         # De bronnen (GitHub + mailbox) staan verder naar beneden in de linkerkolom.
