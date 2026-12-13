@@ -68,6 +68,15 @@ class Settings:
     mailbox_sender: str = "wetransfer"
     mailbox_days: int = 30
     mailbox_interval: int = 10  # minuten
+    # Sneller ophalen: één bestand over meerdere verbindingen tegelijk.
+    parallel_enabled: bool = True
+    connections: int = 4
+    # Torrents: overdragen aan qBittorrent (Web UI) of aan aria2c.
+    torrent_enabled: bool = False
+    torrent_engine: str = "auto"  # auto | qbittorrent | aria2
+    qbit_url: str = ""
+    qbit_user: str = ""
+    qbit_password: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -84,9 +93,17 @@ class Settings:
         settings.mailbox_interval = max(5, int(settings.mailbox_interval or 10))
         settings.mailbox_days = min(365, max(1, int(settings.mailbox_days or 30)))
         settings.mailbox_port = min(65535, max(1, int(settings.mailbox_port or 993)))
+        settings.connections = min(16, max(1, int(settings.connections or 4)))
         if not str(settings.github_repos or "").strip():
             settings.github_repos = DEFAULT_GITHUB_REPO
         return settings
+
+    def connection_count(self) -> int:
+        """Het aantal verbindingen waarmee één bestand wordt opgehaald."""
+
+        if not self.parallel_enabled:
+            return 1
+        return min(16, max(1, int(self.connections or 4)))
 
     def effective_watch_dir(self) -> str:
         return self.watch_dir or str(default_download_directory().parent / "WeTransfer-links")

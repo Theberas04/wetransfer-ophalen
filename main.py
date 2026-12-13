@@ -13,7 +13,7 @@ from typing import Any, Callable, Optional
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from wtdl import notify  # noqa: E402
+from wtdl import notify, torrent  # noqa: E402
 from wtdl.github import GithubClient, GithubWatcher, parse_repos  # noqa: E402
 from wtdl.mailbox import MailboxConfig, MailboxWatcher  # noqa: E402
 from wtdl.queue import DownloadQueue  # noqa: E402
@@ -34,7 +34,7 @@ from wtdl.store import (  # noqa: E402
 )
 from wtdl.version import __version__  # noqa: E402
 from wtdl.watcher import FolderWatcher  # noqa: E402
-from wtdl.wetransfer import WetransferClient  # noqa: E402
+from wtdl.wetransfer import TransferError, WetransferClient  # noqa: E402
 
 APP_DIR = Path(__file__).resolve().parent
 
@@ -408,8 +408,11 @@ class DesktopApi:
         }
 
     def add_links(self, text: str = "", password: str = "") -> dict[str, Any]:
+        torrents = 0
         try:
             added, skipped = self.queue.add_links(text or "", password=password or "")
+            # Een magnet-link of een .torrent-adres mag in hetzelfde vak geplakt worden.
+            torrents = self.queue.add_torrents(text or "")
         except Exception as exc:  # noqa: BLE001
             self.log.write(f"Links toevoegen mislukte: {exc!r}")
             return {"ok": False, "error": f"Toevoegen mislukte: {exc}"}
@@ -417,8 +420,13 @@ class DesktopApi:
             self.settings.last_password = password
             self.settings_store.save(self.settings)
         message = ""
-        if added:
-            message = f"{added} link(s) toegevoegd."
+        if added or torrents:
+            parts = []
+            if added:
+                parts.append(f"{added} link(s) toegevoegd.")
+            if torrents:
+                parts.append(f"{torrents} torrent(s) toegevoegd.")
+            message = " ".join(parts)
             if skipped:
                 message += f" {len(skipped)} stond(en) al in de wachtrij."
             if self.settings.auto_start:
@@ -426,8 +434,8 @@ class DesktopApi:
         elif skipped:
             message = "Deze link staat al in de wachtrij."
         else:
-            message = "Geen WeTransfer-link gevonden in de tekst."
-        return {"ok": True, "added": added, "skipped": len(skipped), "message": message}
+            message = "Geen WeTransfer-link of magnet-link gevonden in de tekst."
+        return {"ok": True, "added": added, "torrents": torrents, "skipped": len(skipped), "message": message}
 
     def import_file(self, path: str = "") -> dict[str, Any]:
         """Lees links uit een bestand (bijvoorbeeld een opgeslagen e-mail)."""
@@ -491,6 +499,7 @@ class DesktopApi:
             if hasattr(self.settings, key) and value is not None:
                 setattr(self.settings, key, value)
         self.settings.watch_interval = max(5, int(self.settings.watch_interval or 20))
+        self.settings.connections = min(16, max(1, int(self.settings.connections or 4)))
         if not self.settings_store.save(self.settings):
             return {"ok": False, "error": "Instellingen opslaan mislukte (schijf vol of geen rechten?)."}
         if before.get("autostart_with_windows") != self.settings.autostart_with_windows:
@@ -560,6 +569,43 @@ class DesktopApi:
         if ok and self.settings.auto_start:
             self.queue.start()
         return {"ok": ok}
+
+    def pause_item(self, item_id: str = "") -> dict[str, Any]:
+        """Zet deze download stil; de al ontvangen bytes blijven staan."""
+
+        return {"ok": self.queue.pause_item(item_id)}
+
+    def resume_item(self, item_id: str = "") -> dict[str, Any]:
+        """Laat deze download verdergaan waar hij gebleven was."""
+
+        ok = self.queue.resume_item(item_id)
+        if ok and self.settings.auto_start:
+            self.queue.start()
+        return {"ok": ok}
+
+    def add_torrents(self, text: str = "") -> dict[str, Any]:
+        """Magnet-links of .torrent-adressen toevoegen."""
+
+        try:
+            added = self.queue.add_torrents(text or "")
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"Toevoegen mislukte: {exc}"}
+        if not added:
+            return {"ok": False, "error": "Geen magnet-link of .torrent-adres gevonden."}
+        if self.settings.auto_start:
+            self.queue.start()
+        return {"ok": True, "added": added, "message": f"{added} torrent(s) toegevoegd."}
+
+    def torrent_status(self) -> dict[str, Any]:
+        """Of er een torrent-programma klaarstaat, voor de instellingenpagina."""
+
+        try:
+            engine = torrent.engine_for(self.settings)
+        except TransferError as exc:
+            return {"ok": True, "available": False, "message": exc.message, "hint": exc.hint}
+        if engine is None:
+            return {"ok": True, "available": False, "message": "Torrents staan uit."}
+        return {"ok": True, "available": True, "engine": engine.label}
 
     def remove_item(self, item_id: str = "") -> dict[str, Any]:
         return {"ok": self.queue.remove(item_id)}

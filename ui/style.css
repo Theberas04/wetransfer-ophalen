@@ -184,6 +184,7 @@ details li { margin-bottom: 4px; }
 .chip.klaar { background: #e7f7f0; color: var(--ok); }
 .chip.mislukt { background: #fdeceb; color: var(--bad); }
 .chip.gestopt { background: #fff5e6; color: var(--warn); }
+.chip.gepauzeerd { background: #f1ecfb; color: #5b46b8; }
 
 .bar { height: 7px; border-radius: 999px; background: #eef2f7; margin: 9px 0 6px; overflow: hidden; }
 .bar > span { display: block; height: 100%; width: 0; background: var(--brand-gradient); transition: width .35s ease; }

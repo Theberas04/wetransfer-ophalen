@@ -9,18 +9,20 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from . import notify
+from . import notify, torrent
 from .downloader import DownloadCancelled, download
+from .segmented import download_parallel
 from .store import AppLog, QueueStore, Settings
 from .wetransfer import ShareLink, TransferError, TransferInfo, WetransferClient, extract_links
 
 PENDING = "wachtend"
 RUNNING = "ophalen"
+PAUSED = "gepauzeerd"
 DONE = "klaar"
 FAILED = "mislukt"
 CANCELLED = "gestopt"
 
-ACTIVE_STATES = (PENDING, RUNNING)
+ACTIVE_STATES = (PENDING, RUNNING, PAUSED)
 
 
 @dataclass
@@ -43,6 +45,10 @@ class QueueItem:
     attempts: int = 0
     skipped: bool = False
     direct: bool = False  # True voor een gewoon bestand (bijvoorbeeld een releasebestand van GitHub)
+    torrent: bool = False  # True voor een magnet-link of een .torrent-adres
+    engine: str = ""       # welk torrent-programma het overnam (qBittorrent, aria2c)
+    torrent_id: str = ""   # de id van die download bij dat programma
+    connections: int = 0   # met hoeveel verbindingen dit bestand is opgehaald
 
     def as_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -94,6 +100,9 @@ class DownloadQueue:
         self._lock = threading.RLock()
         self._cancel = threading.Event()
         self._stop = threading.Event()
+        # Per download een eigen pauzeschakelaar: de bytes die al binnen zijn blijven staan.
+        self._pauses: dict[str, threading.Event] = {}
+        self._current: str = ""
         self._thread: Optional[threading.Thread] = None
         self._client: Optional[WetransferClient] = None
         self._batch: list[str] = []
@@ -111,17 +120,38 @@ class DownloadQueue:
         with self._lock:
             self.store.save([item.as_dict() for item in self.items])
 
+    def add_torrents(self, text: str, source: str = "magnet") -> int:
+        """Magnet-links en .torrent-adressen in de wachtrij zetten."""
+
+        added = 0
+        for found in torrent.extract_torrents(text):
+            with self._lock:
+                if any(item.url == found and item.state in ACTIVE_STATES for item in self.items):
+                    continue
+                self.items.append(
+                    QueueItem(url=found, source=source, torrent=True, name=torrent.torrent_name(found))
+                )
+            added += 1
+        if added:
+            self.log.write(f"{added} torrent(s) toegevoegd aan de wachtrij.")
+            self.save()
+            self._changed()
+        return added
+
     def add_links(self, text: str, password: str = "", source: str = "handmatig") -> tuple[int, list[str]]:
         links = extract_links(text, self.allow_hosts)
-        known = {item.url.lower() for item in self.items if item.state in ACTIVE_STATES}
         added: list[QueueItem] = []
         skipped: list[str] = []
         for link in links:
-            if link.lower() in known:
-                skipped.append(link)
-                continue
-            item = QueueItem(url=link, password=password, source=source)
+            # Binnen de grendel kijken én toevoegen: een bron die tegelijk loopt (de
+            # mailbox naast een handmatige link) mag dezelfde link niet twee keer
+            # in de wachtrij zetten.
             with self._lock:
+                known = {item.url.lower() for item in self.items if item.state in ACTIVE_STATES}
+                if link.lower() in known:
+                    skipped.append(link)
+                    continue
+                item = QueueItem(url=link, password=password, source=source)
                 self.items.append(item)
             added.append(item)
         if added:
@@ -151,10 +181,47 @@ class DownloadQueue:
         self._changed()
         return True, ""
 
+    def pause_item(self, item_id: str) -> bool:
+        """Zet de download stil; de al ontvangen bytes blijven staan."""
+
+        with self._lock:
+            for item in self.items:
+                if item.id != item_id or item.state not in (PENDING, RUNNING, PAUSED):
+                    continue
+                self._pauses.setdefault(item_id, threading.Event()).set()
+                if item.state == RUNNING:
+                    item.state = PAUSED
+                elif item.state == PENDING:
+                    item.state = PAUSED
+                item.speed = 0.0
+                self.log.write(f"Gepauzeerd: {item.name or item.url}")
+                self.save()
+                self._changed()
+                return True
+        return False
+
+    def resume_item(self, item_id: str) -> bool:
+        """Laat een gepauzeerde download verdergaan."""
+
+        with self._lock:
+            for item in self.items:
+                if item.id != item_id or item.state != PAUSED:
+                    continue
+                self._pauses.setdefault(item_id, threading.Event()).clear()
+                # Loopt deze download nu, dan gaat hij meteen verder; anders pakt de
+                # wachtrij hem op zodra hij aan de beurt is.
+                item.state = RUNNING if self._current == item_id else PENDING
+                self.log.write(f"Hervat: {item.name or item.url}")
+                self.save()
+                self._changed()
+                return True
+        return False
+
     def retry(self, item_id: str) -> bool:
         with self._lock:
             for item in self.items:
                 if item.id == item_id:
+                    self._pauses.pop(item_id, None)
                     item.state = PENDING
                     item.error = ""
                     item.hint = ""
@@ -229,7 +296,7 @@ class DownloadQueue:
     def _next_pending(self) -> Optional[QueueItem]:
         with self._lock:
             for item in self.items:
-                if item.state == PENDING:
+                if item.state == PENDING and not self._pauses.get(item.id, threading.Event()).is_set():
                     return item
         return None
 
@@ -241,6 +308,9 @@ class DownloadQueue:
         item.hint = ""
         item.received = 0
         item.attempts += 1
+        pause = self._pauses.setdefault(item.id, threading.Event())
+        with self._lock:
+            self._current = item.id
         self._changed()
 
         directory = Path(settings.download_dir)
@@ -254,7 +324,39 @@ class DownloadQueue:
             self._changed()
 
         try:
-            if item.direct:
+            if item.torrent:
+                engine = torrent.engine_for(settings)
+                assert engine is not None
+                item.engine = engine.label
+                item.name = item.name or torrent.torrent_name(item.url)
+                item.torrent_id = engine.add(item.url, directory)
+                self.log.write(f"Torrent overgedragen aan {engine.label}: {item.name}")
+                self._changed()
+
+                def torrent_update(status: torrent.TorrentStatus) -> None:
+                    if status.name:
+                        item.name = status.name
+                    if status.size:
+                        item.size = status.size
+                    item.received = status.received
+                    item.speed = status.speed
+                    item.path = status.path or item.path
+                    self._changed()
+
+                status = torrent.wait_for(
+                    engine, item.torrent_id, torrent_update, cancel=self._cancel, pause=pause
+                )
+                if status.failed:
+                    raise TransferError(
+                        "torrent",
+                        f"{engine.label} kon deze torrent niet ophalen.",
+                        "Controleer de magnet-link of het .torrent-bestand.",
+                    )
+                item.received = item.size or item.received
+                item.speed = 0.0
+                item.path = status.path or item.path
+                result = None
+            elif item.direct:
                 # Een gewoon bestand, bijvoorbeeld een bestand uit een nieuwe GitHub-release.
                 info = TransferInfo(
                     link=ShareLink(
@@ -264,12 +366,15 @@ class DownloadQueue:
                     recommended_filename=item.name,
                     size=item.size,
                 )
-                result = download(
+                item.connections = settings.connection_count()
+                result = download_parallel(
                     info,
                     item.url,
                     directory,
                     on_progress=progress,
                     cancel=self._cancel,
+                    pause=pause,
+                    connections=item.connections,
                     session=self.direct_session() if self.direct_session else None,
                     name=item.name,
                 )
@@ -289,27 +394,34 @@ class DownloadQueue:
                     _, fresh = self._client.resolve(item.url, password=item.password)
                     return fresh
 
-                result = download(
+                item.connections = settings.connection_count()
+                result = download_parallel(
                     info,
                     direct_link,
                     directory,
                     refresh=refresh,
                     on_progress=progress,
                     cancel=self._cancel,
+                    pause=pause,
+                    connections=item.connections,
                     session=self._client.session if self._client else None,
                 )
             item.state = DONE
-            item.path = str(result.path)
-            item.size = result.size
-            item.received = result.size
-            item.seconds = result.seconds
-            item.skipped = result.skipped
             item.finished_at = time.time()
-            self.log.write(
-                f"Klaar: {result.path.name} ({result.size} bytes, {result.seconds:.1f} s"
-                + (f", hervat na {result.resumed_from} bytes" if result.resumed_from else "")
-                + ")"
-            )
+            if result is None:
+                self.log.write(f"Klaar (via {item.engine}): {item.name}")
+            else:
+                item.path = str(result.path)
+                item.size = result.size
+                item.received = result.size
+                item.seconds = result.seconds
+                item.skipped = result.skipped
+                self.log.write(
+                    f"Klaar: {result.path.name} ({result.size} bytes, {result.seconds:.1f} s"
+                    + (f", {item.connections} verbindingen" if item.connections > 1 else "")
+                    + (f", hervat na {result.resumed_from} bytes" if result.resumed_from else "")
+                    + ")"
+                )
         except DownloadCancelled:
             item.state = PENDING
             item.speed = 0.0
@@ -325,6 +437,8 @@ class DownloadQueue:
             item.error = f"Onverwachte fout: {exc.__class__.__name__}: {exc}"
             item.finished_at = time.time()
             self.log.write(f"Mislukt (onverwacht): {exc!r}")
+        with self._lock:
+            self._current = ""
         self._notify(item, settings)
         if self.on_finished:
             try:

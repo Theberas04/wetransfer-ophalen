@@ -102,6 +102,21 @@ def _total_from_content_range(value: str) -> Optional[int]:
     return int(match.group(1)) if match else None
 
 
+def wait_while_paused(pause: Optional[Any], cancel: Optional[Any] = None) -> None:
+    """Blijf wachten zolang de gebruiker de download gepauzeerd heeft.
+
+    De al ontvangen bytes blijven staan, dus hervatten gaat verder waar het
+    downloaden ophield. Stoppen tijdens een pauze werkt ook.
+    """
+
+    if pause is None:
+        return
+    while pause.is_set():
+        if cancel is not None and cancel.is_set():
+            raise DownloadCancelled()
+        time.sleep(0.1)
+
+
 def download(
     info: TransferInfo,
     direct_link: str,
@@ -113,6 +128,7 @@ def download(
     session: Optional[requests.Session] = None,
     chunk_size: int = CHUNK_SIZE,
     name: str = "",
+    pause: Optional[Any] = None,
 ) -> DownloadResult:
     """Download de hele transfer naar ``directory`` en hervat waar mogelijk.
 
@@ -203,6 +219,7 @@ def download(
                     for chunk in response.iter_content(chunk_size=chunk_size):
                         if cancel is not None and cancel.is_set():
                             raise DownloadCancelled()
+                        wait_while_paused(pause, cancel)
                         if not chunk:
                             continue
                         handle.write(chunk)
@@ -244,6 +261,37 @@ def download(
             direct_link = _safe_refresh(refresh, last_error) if refresh else direct_link
             continue
         break
+
+    return finish_part(
+        part_path,
+        directory,
+        base_name,
+        started=started,
+        attempts=attempts,
+        resumed_from=resumed_from,
+        server_name=server_name,
+        total=total,
+        last_error=last_error,
+    )
+
+
+def finish_part(
+    part_path: Path,
+    directory: Path,
+    base_name: str,
+    *,
+    started: float,
+    attempts: int = 1,
+    resumed_from: int = 0,
+    server_name: str = "",
+    total: Optional[int] = None,
+    last_error: Optional[Exception] = None,
+) -> DownloadResult:
+    """Rond een download af: controleren, nette naam geven en neerzetten.
+
+    Gedeeld door de gewone en de parallelle downloader, zodat een bestand dat al
+    compleet in de map staat in beide gevallen wordt overgeslagen.
+    """
 
     if not part_path.exists():
         raise last_error or TransferError("onbekend", "Er is niets gedownload.")

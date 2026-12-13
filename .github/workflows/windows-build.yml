@@ -165,7 +165,7 @@ jobs:
           if ($ok.steps -notcontains "window") { throw "The packaged app never opened its window: $($ok.steps -join ' -> ')" }
           # De stappen van deze versie moeten er echt in zitten; een oudere build
           # die ze overslaat mag niet als goed doorgaan.
-          foreach ($step in @("web", "github", "mailbox")) {
+          foreach ($step in @("web", "github", "mailbox", "parallel")) {
             if ($ok.steps -notcontains $step) { throw "The packaged app skipped the '$step' step: $($ok.steps -join ' -> ')" }
           }
           if (-not $ok.web.address) { throw "The packaged app did not bring up its web version." }

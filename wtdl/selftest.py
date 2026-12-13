@@ -337,7 +337,47 @@ def _run(report: Report, ui_path: Optional[Path], core_only: bool = False) -> No
             },
         )
 
-        # 4. Links uit een bestand in de wachtmap
+        # 4. Meerdere verbindingen en torrents
+        report.mark("parallel")
+        from wtdl import torrent as torrent_module
+        from wtdl.segmented import download_parallel, segment_bounds
+
+        parallel_dir = tmp_path / "parallel"
+        parallel_info, parallel_link = client.resolve(plain.share_url(server.base_url))
+        bounds = segment_bounds(plain.size, 4)
+        half = (bounds[1][1] - bounds[1][0] + 1) // 2
+        (parallel_dir).mkdir(parents=True, exist_ok=True)
+        (parallel_dir / f"{plain.filename}{PART_SUFFIX}.deel1").write_bytes(
+            plain.payload[bounds[1][0] : bounds[1][0] + half]
+        )
+        parallel = download_parallel(
+            parallel_info,
+            parallel_link,
+            parallel_dir,
+            connections=4,
+            session=client.session,
+            min_parallel=1000,
+            min_segment=20_000,
+        )
+        assert (
+            hashlib.sha256(parallel.path.read_bytes()).hexdigest() == sha256_of(plain.payload)
+        ), "parallelle download wijkt af"
+        assert parallel.resumed_from == half, f"deel niet hervat: {parallel.resumed_from}"
+        parallel_ranges = [r["range"] for r in server.file_requests if r["range"]]
+        # de vier delen vragen elk hun eigen bereik op (plus de eerste verkenning)
+        assert len(parallel_ranges) >= 4, f"te weinig bereiken opgevraagd: {len(parallel_ranges)}"
+        assert not list(parallel_dir.glob("*.deel*")), "deelbestanden niet opgeruimd"
+
+        magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Zelftest"
+        assert torrent_module.is_magnet(magnet), "magnet niet herkend"
+        assert torrent_module.torrent_name(magnet) == "Zelftest", "magnet-naam onverwacht"
+        assert torrent_module.extract_torrents(f"kijk: {magnet}") == [magnet], "magnet niet gevonden in tekst"
+        assert torrent_module.engine_for(Settings(torrent_enabled=False)) is None, "torrents horen uit te staan"
+        report.set(
+            "parallel",
+            {"connections": 4, "resumed_from": parallel.resumed_from, "ranges": len(parallel_ranges)},
+        )
+
         report.mark("watcher")
         watch_dir = tmp_path / "links"
         watch_dir.mkdir(parents=True, exist_ok=True)
@@ -515,7 +555,10 @@ def _run(report: Report, ui_path: Optional[Path], core_only: bool = False) -> No
         assert mailbox_result["ok"], f"mailbox lezen mislukte: {mailbox_result}"
         assert mailbox_mock.readonly, "de mailbox hoort alleen gelezen te worden"
         mailbox_items = mailbox_api.get_state()["items"]
-        assert len(mailbox_items) == 1, f"verwachtte 1 link uit de mail, kreeg {len(mailbox_items)}"
+        assert len(mailbox_items) == 1, (
+            f"verwachtte 1 link uit de mail, kreeg {len(mailbox_items)}: "
+            + ", ".join(f"{i['source']}|{i['state']}|{i['url']}" for i in mailbox_items)
+        )
         assert mailbox_items[0]["source"] == "mailbox", f"bron onverwacht: {mailbox_items[0]['source']}"
         mailbox_api.check_mailbox()
         assert len(mailbox_api.get_state()["items"]) == 1, "dezelfde mail is twee keer opgepakt"

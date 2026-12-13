@@ -18,7 +18,10 @@
     test_slack: ["webhook"],
     save_settings: ["values"],
     retry_item: ["item_id"],
+    pause_item: ["item_id"],
+    resume_item: ["item_id"],
     remove_item: ["item_id"],
+    add_torrents: ["text"],
     open_folder: ["path"],
     choose_folder: ["kind"],
     import_file: ["path"],
@@ -98,6 +101,12 @@
       return parts.join(" · ") || "klaar";
     }
     if (item.state === "mislukt") return item.error || "mislukt";
+    if (item.state === "gepauzeerd") {
+      const parts = ["gepauzeerd"];
+      if (item.size) parts.push(`${formatBytes(item.received)} van ${formatBytes(item.size)}`);
+      else if (item.received) parts.push(formatBytes(item.received));
+      return parts.join(" · ");
+    }
     if (item.state === "ophalen") {
       const parts = [];
       if (item.size) parts.push(`${formatBytes(item.received)} van ${formatBytes(item.size)}`);
@@ -107,6 +116,8 @@
         const remaining = (item.size - item.received) / item.speed;
         if (isFinite(remaining) && remaining > 0) parts.push(`nog ${formatDuration(remaining)}`);
       }
+      if (item.connections > 1) parts.push(`${item.connections} verbindingen`);
+      if (item.engine) parts.push(`via ${item.engine}`);
       return parts.join(" · ");
     }
     if (item.state === "gestopt") return "gestopt — gaat verder bij de volgende start";
@@ -120,17 +131,24 @@
     if (item.state === "mislukt" || item.state === "gestopt") {
       actions.push(`<button class="btn small" data-action="retry" data-id="${item.id}">Opnieuw</button>`);
     }
+    if (item.state === "ophalen" || item.state === "wachtend") {
+      actions.push(`<button class="btn small" data-action="pause" data-id="${item.id}">Pauzeren</button>`);
+    }
+    if (item.state === "gepauzeerd") {
+      actions.push(`<button class="btn small" data-action="resume" data-id="${item.id}">Hervatten</button>`);
+    }
     if (item.state !== "ophalen") {
       actions.push(`<button class="btn small ghost" data-action="remove" data-id="${item.id}">Verwijderen</button>`);
     }
     const path = item.path ? `<div class="item-url" title="${escapeHtml(item.path)}">${escapeHtml(item.path)}</div>` : "";
     const hint = item.state === "mislukt" && item.hint ? `<div class="item-error">${escapeHtml(item.hint)}</div>` : "";
     const bron = item.source && item.source !== "handmatig" ? `<span class="chip">${escapeHtml(item.source)}</span>` : "";
+    const torrentChip = item.torrent ? `<span class="chip">torrent${item.engine ? ` · ${escapeHtml(item.engine)}` : ""}</span>` : "";
     return `
       <div class="item ${item.state}">
         <div class="item-head">
           <span class="item-name" title="${escapeHtml(item.name || item.url)}">${escapeHtml(item.name || "onbekende transfer")}</span>
-          ${bron}
+          ${bron}${torrentChip}
           <span class="chip ${item.state}">${escapeHtml(item.state)}</span>
         </div>
         <div class="bar ${indeterminate ? "indeterminate" : ""}"><span style="width:${percent}%"></span></div>
@@ -159,7 +177,7 @@
   }
 
   /* Wat aandacht nodig heeft bovenaan: bezig, dan wachtend, dan fouten, dan de rest. */
-  const ORDER = { ophalen: 0, wachtend: 1, mislukt: 2, gestopt: 2, klaar: 3 };
+  const ORDER = { ophalen: 0, gepauzeerd: 1, wachtend: 2, mislukt: 3, gestopt: 3, klaar: 4 };
   function byImportance(a, b) {
     const difference = (ORDER[a.state] ?? 4) - (ORDER[b.state] ?? 4);
     if (difference !== 0) return difference;
@@ -225,6 +243,13 @@
       setValue("mailbox_sender", settings.mailbox_sender || "wetransfer");
       setValue("mailbox_days", settings.mailbox_days);
       setValue("mailbox_interval", settings.mailbox_interval);
+      setValue("parallel_enabled", settings.parallel_enabled);
+      setValue("connections", settings.connections);
+      setValue("torrent_enabled", settings.torrent_enabled);
+      setValue("torrent_engine", settings.torrent_engine || "auto");
+      setValue("qbit_url", settings.qbit_url || "");
+      setValue("qbit_user", settings.qbit_user || "");
+      setValue("qbit_password", settings.qbit_password || "");
     }
     $("download-path").textContent = settings.download_dir || "";
     $("watch-path").textContent = state.watch_dir_effective || "";
@@ -345,6 +370,13 @@
       mailbox_sender: $("mailbox_sender").value.trim() || "wetransfer",
       mailbox_days: parseInt($("mailbox_days").value, 10) || 30,
       mailbox_interval: parseInt($("mailbox_interval").value, 10) || 10,
+      parallel_enabled: $("parallel_enabled").checked,
+      connections: parseInt($("connections").value, 10) || 4,
+      torrent_enabled: $("torrent_enabled").checked,
+      torrent_engine: $("torrent_engine").value,
+      qbit_url: $("qbit_url").value.trim(),
+      qbit_user: $("qbit_user").value.trim(),
+      qbit_password: $("qbit_password").value,
     };
   }
 
@@ -356,6 +388,8 @@
     "github_watch_links", "github_download_releases", "github_token",
     "mailbox_enabled", "mailbox_host", "mailbox_port", "mailbox_user", "mailbox_password",
     "mailbox_folder", "mailbox_sender", "mailbox_days", "mailbox_interval",
+    "parallel_enabled", "connections",
+    "torrent_enabled", "torrent_engine", "qbit_url", "qbit_user", "qbit_password",
   ];
 
   function wire() {
@@ -405,7 +439,9 @@
     $("queue").addEventListener("click", async (event) => {
       const button = event.target.closest("button[data-action]");
       if (!button) return;
-      const action = button.dataset.action === "retry" ? "retry_item" : "remove_item";
+      const actions = { retry: "retry_item", pause: "pause_item", resume: "resume_item", remove: "remove_item" };
+      const action = actions[button.dataset.action];
+      if (!action) return;
       await call(action, button.dataset.id);
       refresh();
     });
@@ -438,6 +474,17 @@
     });
     $("btn-check-mailbox").addEventListener("click", async () => {
       feedback("mailbox-feedback", await call("check_mailbox"), "Mailbox gelezen.");
+    });
+    $("btn-torrent-check").addEventListener("click", async () => {
+      const result = await call("torrent_status");
+      const state = $("torrent-state");
+      if (result && result.available) {
+        state.textContent = `klaar: ${result.engine}`;
+      } else if (result) {
+        state.textContent = [result.message, result.hint].filter(Boolean).join(" ");
+      } else {
+        state.textContent = "onbekend";
+      }
     });
     $("btn-check-all").addEventListener("click", async () => {
       const result = await call("check_all_sources");

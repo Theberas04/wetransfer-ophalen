@@ -26,7 +26,7 @@
     <section class="column left">
       <div class="card">
         <h2>Links toevoegen</h2>
-        <textarea id="links" rows="4" placeholder="Plak hier een of meer WeTransfer-links, bijvoorbeeld https://we.tl/t-xxxx of https://wetransfer.com/downloads/…"></textarea>
+        <textarea id="links" rows="4" placeholder="Plak hier een of meer WeTransfer-links (https://we.tl/t-xxxx, https://wetransfer.com/downloads/…), een magnet-link of een .torrent-adres"></textarea>
         <div class="row"><input id="password" type="password" placeholder="Wachtwoord (indien beveiligd)"></div>
         <div class="row">
           <button id="btn-add" class="btn primary">Toevoegen</button>
@@ -104,6 +104,48 @@
         <p class="muted small">Let op: bij Microsoft 365 (Outlook, Hotmail, Live) werkt IMAP met een wachtwoord niet meer. Gebruik een Gmail- of iCloud-adres, of laat je WeTransfer-mails daarheen doorsturen.</p>
         <span id="mailbox-state" class="muted small"></span>
         <p id="mailbox-feedback" class="hint"></p>
+      </div>
+
+      <div class="card">
+        <h2>Sneller ophalen (meerdere verbindingen)</h2>
+        <p class="muted small">Eén groot bestand wordt in delen tegelijk opgehaald, net als een downloadmanager doet. Elk deel hervat waar het gebleven was; kleine bestanden en servers zonder bereik-ondersteuning gaan gewoon over één verbinding.</p>
+        <label class="switch">
+          <input type="checkbox" id="parallel_enabled">
+          <span>Met meerdere verbindingen ophalen</span>
+        </label>
+        <div class="row">
+          <label class="field"><span>Verbindingen</span><input id="connections" type="number" min="1" max="16"></label>
+          <span class="muted small">tussen 1 en 16; vier is een goede keuze</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Torrents (magnet-links en .torrent-bestanden)</h2>
+        <p class="muted small">De app haalt zelf geen stukjes bij andere computers op; hij draagt de torrent over aan een programma dat dat al doet. qBittorrent met de Web UI aan (Instellingen › Web UI) of aria2c op deze computer.</p>
+        <label class="switch">
+          <input type="checkbox" id="torrent_enabled">
+          <span>Torrents aan</span>
+        </label>
+        <div class="row">
+          <label class="field"><span>Programma</span>
+            <select id="torrent_engine">
+              <option value="auto">Automatisch (qBittorrent, anders aria2c)</option>
+              <option value="qbittorrent">qBittorrent (Web UI)</option>
+              <option value="aria2">aria2c</option>
+            </select>
+          </label>
+        </div>
+        <div class="row">
+          <label class="field"><span>qBittorrent-adres</span><input id="qbit_url" type="text" placeholder="http://192.168.1.100:8080"></label>
+        </div>
+        <div class="row">
+          <label class="field"><span>Gebruiker</span><input id="qbit_user" type="text" placeholder="admin"></label>
+          <label class="field"><span>Wachtwoord</span><input id="qbit_password" type="password"></label>
+        </div>
+        <div class="row">
+          <button id="btn-torrent-check" class="btn">Torrent-programma testen</button>
+          <span id="torrent-state" class="muted small"></span>
+        </div>
       </div>
 
       <div class="card">

@@ -18,6 +18,16 @@ vanaf elk apparaat in je netwerk via een **webadres op een IP**.
 - **Hervatten**: bij een afgebroken verbinding of een verlopen downloadlink vraagt de app
   een nieuwe link aan en gaat verder met een `Range`-verzoek. Halve downloads blijven als
   `.wetransfer.part` staan, dus na een herstart gaat hij verder waar hij gebleven was.
+- **Meerdere verbindingen tegelijk** (sinds 1.2.0): een groot bestand wordt in delen
+  opgehaald, elk met een eigen verbinding en een eigen `.deel`-bestand. Elk deel hervat waar
+  het gebleven was. Kleine bestanden en servers zonder bereik-ondersteuning gaan gewoon over
+  één verbinding; het aantal staat in de instellingen (1 tot 16, standaard 4).
+- **Pauzeren en hervatten** (sinds 1.2.0): de pauzeknop zet de download stil zonder iets kwijt
+  te raken — de knop *Hervatten* gaat verder waar hij ophield.
+- **Torrents** (sinds 1.2.0): een magnet-link of een `.torrent`-adres mag in hetzelfde vak
+  geplakt worden. De app haalt zelf geen stukjes op, maar draagt de torrent over aan
+  **qBittorrent** (met de Web UI aan) of aan **aria2c** als dat op de computer staat, en toont
+  de voortgang in dezelfde wachtrij. Zonder zo'n programma zegt de app dat eerlijk.
 - **Slack-melding** per opgehaalde transfer, plus een samenvatting als de hele wachtrij
   klaar is. Bij een fout krijg je de reden in het bericht (bijvoorbeeld "Deze transfer is verlopen").
 - **Wachtwoord-beveiligde transfers**: vul het wachtwoord in bij het toevoegen van de link.
